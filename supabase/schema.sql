@@ -319,6 +319,14 @@ create policy "push own"  on public.push_subscriptions for all using (user_id = 
 create policy "prefs own" on public.notification_prefs for all using (user_id = auth.uid()) with check (user_id = auth.uid());
 create policy "mutes own" on public.mutes for all using (user_id = auth.uid()) with check (user_id = auth.uid());
 
+-- ---------------------------------------------------------------- access for signed-in users
+-- Newer Supabase projects don't open tables to the app by default. Signed-in users
+-- get access here; the privacy rules below still decide which rows they see.
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on all tables in schema public to authenticated;
+grant execute on all functions in schema public to authenticated;
+revoke execute on function public.handle_new_user() from authenticated;
+
 -- ---------------------------------------------------------------- photos and voice notes
 -- STORAGE-START (needs Supabase Storage; skipped in local tests)
 -- Private bucket. Files go to  <user id>/<check-in id>/photo.jpg  or  .../voice.m4a

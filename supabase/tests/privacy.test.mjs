@@ -7,7 +7,7 @@ await db.exec(`create schema auth; create table auth.users(id uuid primary key, 
 create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('test.uid', true),'')::uuid $$;
 create role authenticated;`);
 await db.exec(sql);
-await db.exec(`grant usage on schema public, auth to authenticated; grant all on all tables in schema public to authenticated; grant execute on all functions in schema public, auth to authenticated;`);
+await db.exec(`grant usage on schema auth to authenticated; grant execute on all functions in schema auth to authenticated;`);
 const id = n => `00000000-0000-0000-0000-00000000000${n}`;
 const [A,B,Cc,D] = [1,2,3,4].map(id);
 for (const [u,e] of [[A,'sansan@x.de'],[B,'leon@x.de'],[Cc,'mia@x.de'],[D,'out@x.de']]) await db.query('insert into auth.users values ($1,$2)',[u,e]);
