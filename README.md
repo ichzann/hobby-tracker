@@ -17,7 +17,7 @@ npm run test:privacy # checks the database privacy rules in a local test databas
 
 ## One-time setup
 
-1. **Supabase:** create a project and run `supabase/schema.sql` in the SQL Editor.
+1. **Supabase:** create a project, then run `supabase/schema.sql` and every file in `supabase/migrations/` (in order) in the SQL Editor.
 2. **Supabase → Authentication → Sign In / Providers → Email:** turn **Confirm email** off. Supabase's built-in email only reaches project team members, so friends can't receive confirmation emails until a custom email service (e.g. Brevo) is set up.
 3. Put the project URL and publishable key in `src/config.js`.
 4. **Vercel:** import this GitHub repo. Vercel detects Vite automatically, so no settings are needed.

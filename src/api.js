@@ -13,7 +13,10 @@ export const signIn = (email, password) => sb.auth.signInWithPassword({ email, p
 export const signOut = () => sb.auth.signOut();
 
 // ---------- groups
-export const myGroups = async uid => must(await sb.from('group_members').select('group_id, groups(id,name,invite_code)').eq('user_id', uid)).map(r => r.groups).filter(Boolean);
+export const myGroups = async uid => must(await sb.from('group_members').select('status, groups(id,name,invite_code,created_by)').eq('user_id', uid)).filter(r => r.groups).map(r => ({ ...r.groups, status: r.status }));
+export const approveMember = async (g, u) => must(await sb.from('group_members').update({ status: 'active' }).eq('group_id', g).eq('user_id', u));
+export const removeMember = async (g, u) => must(await sb.from('group_members').delete().eq('group_id', g).eq('user_id', u));
+export const resetInvite = async g => must(await sb.rpc('reset_invite_code', { g }));
 export const createGroup = async name => must(await sb.rpc('create_group', { group_name: name }));
 export const joinGroup = async code => must(await sb.rpc('join_group', { code }));
 
@@ -21,7 +24,7 @@ export const joinGroup = async code => must(await sb.rpc('join_group', { code })
 export async function loadAll(groupId, uid) {
   const since = new Date(Date.now() - 400 * 864e5).toISOString();
   const [members, hobbies, prefs, mutes] = await Promise.all([
-    sb.from('group_members').select('user_id, profiles(id,name,bio,avatar_seed)').eq('group_id', groupId).then(must),
+    sb.from('group_members').select('user_id, status, profiles(id,name,bio,avatar_seed)').eq('group_id', groupId).then(must),
     sb.from('hobbies').select('*, hobby_members(user_id)').eq('group_id', groupId).eq('archived', false).order('created_at').then(must),
     sb.from('notification_prefs').select('*').eq('user_id', uid).maybeSingle().then(must),
     sb.from('mutes').select('muted_user_id').eq('user_id', uid).then(must),
@@ -30,11 +33,14 @@ export async function loadAll(groupId, uid) {
   const checkins = ids.length ? must(await sb.from('checkins')
     .select('*, checkin_with(user_id), reactions(user_id,emoji), comments(id,user_id,body,created_at)')
     .in('hobby_id', ids).gte('created_at', since).order('created_at', { ascending: false }).limit(5000)) : [];
-  const users = {};
-  for (const m of members) if (m.profiles) users[m.user_id] = { name: m.profiles.name, bio: m.profiles.bio, seed: m.profiles.avatar_seed };
+  const users = {}, pending = [];
+  for (const m of members) {
+    const p = m.profiles ? { name: m.profiles.name, bio: m.profiles.bio, seed: m.profiles.avatar_seed } : { name: 'Someone', bio: '', seed: 1 };
+    if (m.status === 'active') users[m.user_id] = p; else pending.push({ id: m.user_id, ...p });
+  }
   return {
-    users,
-    hobbies: hobbies.map(h => ({ id: h.id, owner: h.owner_id, name: h.name, emoji: h.emoji, hue: h.hue, target: h.target, period: h.period, vis: h.visibility, members: h.hobby_members.map(m => m.user_id) })),
+    users, pending,
+    hobbies: hobbies.map(h => ({ id: h.id, owner: h.owner_id, name: h.name, emoji: h.emoji, hue: h.hue, target: h.target, period: h.period, days: h.days || [], vis: h.visibility, members: h.hobby_members.map(m => m.user_id) })),
     checkins: checkins.map(c => ({
       id: c.id, h: c.hobby_id, u: c.user_id, t: new Date(c.created_at), note: c.note, photo: c.photo_path, voice: c.voice_path, secs: c.voice_secs || 0,
       w: c.checkin_with.map(x => x.user_id),
@@ -71,7 +77,8 @@ export const comment = async (checkin_id, user_id, body) => must(await sb.from('
 
 // ---------- hobbies
 export async function saveHobby(h, groupId, uid) {
-  const row = { name: h.name, emoji: h.emoji, hue: h.hue, target: h.target, period: h.period, visibility: h.vis };
+  const days = h.period === 'week' && h.days?.length ? [...h.days].sort() : null;
+  const row = { name: h.name, emoji: h.emoji, hue: h.hue, target: days ? days.length : h.target, period: h.period, days, visibility: h.vis };
   let id = h.id;
   if (id) must(await sb.from('hobbies').update(row).eq('id', id));
   else id = must(await sb.from('hobbies').insert({ ...row, group_id: groupId, owner_id: uid }).select('id').single()).id;

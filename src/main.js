@@ -7,7 +7,7 @@ import { APP_NAME } from './config.js';
 
 const S = {
   mode: 'loading', session: null, me: null, groups: [], group: null,
-  users: {}, hobbies: [], checkins: [], prefs: null, mutes: [], urls: {}, urlsAt: 0,
+  users: {}, pending: [], wk: 0, sel: null, hobbies: [], checkins: [], prefs: null, mutes: [], urls: {}, urlsAt: 0,
   tab: 'today', prof: null, pick: null, open: new Set(), draft: null, nh: null, rec: null, last: null,
   auth: { signup: true, err: '', info: '', busy: false },
   onb: { name: '', seed: 1, err: '', busy: false },
@@ -30,7 +30,11 @@ function streakBy(h, ok) { let s = pStart(new Date(), h.period), n = 0, g = 0; i
 const streak = (h, u) => streakBy(h, s => countIn(h, u, s) >= h.target);
 const tStreak = h => streakBy(h, s => h.members.every(u => countIn(h, u, s) >= h.target));
 const doneToday = () => S.checkins.some(c => c.u === ME() && c.t >= sod(new Date()));
-const goal = h => `${h.target}× / ${h.period}`;
+const DN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const isoDow = d => ((d.getDay() + 6) % 7) + 1;
+const goal = h => h.days?.length ? h.days.map(i => DN[i - 1]).join(' · ') : `${h.target}× / ${h.period}`;
+const isAdmin = () => S.group?.created_by === ME();
+const myDay = (h, d) => { const e = pShift(d, 'day', 1); return S.checkins.some(c => c.h === h.id && counts(c, ME()) && c.t >= d && c.t < e); };
 function visChip(h, view) {
   if (h.vis === 'private') return `${ic('lock')} Only ${view === ME() ? 'me' : 'them'}`;
   if (h.vis === 'together') { const o = h.members.filter(u => u !== view).map(u => u === ME() ? 'you' : U(u).name); return `${ic('two')} With ${esc(o.join(', ') || 'nobody yet')}`; }
@@ -52,13 +56,19 @@ async function route() {
   if (!S.session) { S.mode = 'auth'; return render(); }
   S.me = S.session.user.id; S.mode = 'loading'; render();
   try {
-    S.groups = await api.myGroups(S.me);
+    let all = await api.myGroups(S.me);
     const code = pendingCode();
-    if (code && S.groups.length) {
-      try { const g = await api.joinGroup(code); remember('groupId', g.id); S.groups = await api.myGroups(S.me); toast(`Joined ${g.name}`, false); }
-      catch (e) { toast(e.message, false); }
+    if (code && all.some(g => g.status === 'active')) {
+      try {
+        const g = await api.joinGroup(code); all = await api.myGroups(S.me);
+        const mine = all.find(x => x.id === g.id);
+        toast(mine?.status === 'active' ? `You’re in ${g.name}` : `Request sent to join ${g.name}`, false);
+      } catch (e) { toast(e.message, false); }
       setPending('');
     }
+    S.groups = all.filter(g => g.status === 'active');
+    S.waiting = all.filter(g => g.status === 'pending');
+    if (!S.groups.length && S.waiting.length) { S.mode = 'waiting'; return render(); }
     if (!S.groups.length) {
       const { data } = await api.sb.from('profiles').select('name, avatar_seed').eq('id', S.me).maybeSingle();
       S.onb = { name: data?.name || '', seed: data?.avatar_seed || 1, err: '', busy: false };
@@ -110,12 +120,44 @@ function setupScreen() {
   <p class="tiny" style="margin-top:28px"><button class="link" data-act="signout" style="padding:0">Sign out</button></p>`;
 }
 
+function waitingScreen() {
+  const names = S.waiting.map(g => g.name).join(', ');
+  return `<div class="welcome"><div class="logo">${ic('two')}</div><h1>Almost in</h1>
+  <p class="mute">You asked to join <b>${esc(names)}</b>. As soon as the group owner accepts you, you’ll see everyone here.</p>
+  <button class="primary" data-act="retry">Check again</button>
+  <p class="tiny" style="text-align:center;margin-top:8px"><button class="link" data-act="signout">Sign out</button></p></div>`;
+}
+
+function calendar() {
+  const me = ME(), t0 = sod(new Date()), ws = pShift(pStart(t0, 'week'), 'week', S.wk);
+  const mine = S.hobbies.filter(h => h.members.includes(me));
+  const sel = S.sel ? new Date(S.sel) : S.wk === 0 ? t0 : ws;
+  const we = pShift(ws, 'day', 6);
+  const label = S.wk === 0 ? 'This week' : S.wk === -1 ? 'Last week' : S.wk === 1 ? 'Next week'
+    : `${ws.getDate()} ${ws.toLocaleDateString('en-GB', { month: 'short' })} – ${we.getDate()} ${we.toLocaleDateString('en-GB', { month: 'short' })}`;
+  const cells = Array.from({ length: 7 }, (_, i) => {
+    const d = pShift(ws, 'day', i), planned = mine.filter(h => h.days.includes(i + 1));
+    const any = mine.some(h => myDay(h, d));
+    const dots = planned.slice(0, 4).map(h => `<b class="pd${myDay(h, d) ? ' f' : ''}" style="--h:${h.hue}"></b>`).join('');
+    return `<button class="wd${any ? ' on' : ''}${+d === +t0 ? ' now' : ''}${+d === +sel ? ' sel' : ''}" data-act="selday" data-d="${+d}" aria-label="${d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}">${'MTWTFSS'[i]}<i>${d.getDate()}</i><span class="pds">${dots}</span></button>`;
+  }).join('');
+  const dow = isoDow(sel), past = sel < t0;
+  const items = mine.filter(h => h.days.includes(dow) || myDay(h, sel)).map(h => {
+    const done = myDay(h, sel), st = done ? 'Done ✓' : past ? 'Missed' : 'Planned';
+    return `<div class="it"><span>${esc(h.emoji)}</span><span style="flex:1">${esc(h.name)}</span><span class="st${done ? ' ok' : past ? ' miss' : ''}">${st}</span></div>`;
+  }).join('');
+  const title = +sel === +t0 ? 'Today' : sel.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'short' });
+  return `<div class="calh"><b>${label}</b><span><button data-act="wk" data-d="-1" aria-label="Previous week">${ic('back')}</button>${S.wk ? `<button data-act="wk" data-d="0" class="tiny" style="width:auto;padding:0 10px">Today</button>` : ''}<button data-act="wk" data-d="1" aria-label="Next week" style="transform:scaleX(-1)">${ic('back')}</button></span></div>
+  <div class="week">${cells}</div>
+  <div class="dayp"><b>${title}</b>${items || `<p class="tiny">${mine.some(h => h.days.length) ? 'Nothing planned.' : 'Give a hobby fixed days and they show up here.'}</p>`}</div>`;
+}
+
 function today() {
-  const me = ME(), mine = S.hobbies.filter(h => h.members.includes(me)), ws = pStart(new Date(), 'week'), t0 = sod(new Date());
-  const days = Array.from({ length: 7 }, (_, i) => { const d = pShift(ws, 'day', i), e = pShift(d, 'day', 1); const on = S.checkins.some(c => counts(c, me) && c.t >= d && c.t < e); return `<div class="wd${on ? ' on' : ''}${+d === +t0 ? ' now' : ''}">${'MTWTFSS'[i]}<i>${d.getDate()}</i></div>`; }).join('');
+  const me = ME(), mine = S.hobbies.filter(h => h.members.includes(me));
+  const req = isAdmin() && S.pending.length ? `<button class="lockbar" data-act="tab" data-v="me" style="width:100%;text-align:left"><span>${S.pending.length === 1 ? `${esc(S.pending[0].name)} wants` : `${S.pending.length} people want`} to join ${esc(S.group.name)}</span><span class="ck">Review</span></button>` : '';
   const alone = Object.keys(S.users).length < 2;
   return `<div class="top"><div><p class="tiny">${esc(S.group.name)} · ${new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</p><h1>Hi ${esc(U(me).name)}</h1></div><button data-act="tab" data-v="me" aria-label="Your profile">${av(me, 46)}</button></div>
-  <div class="week">${days}</div>
+  ${req}${calendar()}
   ${alone ? `<div class="empty"><b>It’s quiet here</b><p class="tiny">Invite your friends so they can follow along and do hobbies with you.</p><button class="ghost" data-act="invite" style="margin-top:10px">${ic('link')} Invite friends</button></div>` : ''}
   <h2>Your hobbies</h2>
   ${mine.length ? mine.map(card).join('') : `<div class="empty" style="margin-bottom:12px"><b>No hobbies yet</b><p class="tiny">Add one: something just for you, something with a friend, or something for everyone to see.</p></div>`}
@@ -127,7 +169,7 @@ function card(h) {
   const dots = Array.from({ length: Math.min(h.target, 7) }, (_, i) => `<span class="${i < cur ? 'f' : ''}"></span>`).join('');
   let mem = '';
   if (h.vis === 'together' && h.members.length > 1) mem = `<div class="mem">${h.members.map(u => `<span>${av(u, 22)} ${esc(nm(u))} ${countIn(h, u, s)}/${h.target}</span>`).join('')}<span class="fl">${ic('flame')} Together ${unit(tStreak(h), h.period)}</span></div>`;
-  return `<div class="hc" style="--h:${h.hue}"><div class="hc-top"><span class="em">${esc(h.emoji)}</span><div class="hc-t"><b>${esc(h.name)}</b><span class="chip">${visChip(h, me)} · ${goal(h)}</span></div><button class="ck${done ? ' done' : ''}" data-act="check" data-id="${h.id}">${done ? 'Again' : 'Check in'}</button></div>
+  return `<div class="hc" style="--h:${h.hue}"><div class="hc-top"><span class="em">${esc(h.emoji)}</span><div class="hc-t"><b>${esc(h.name)}${h.days.includes(isoDow(new Date())) && !myDay(h, sod(new Date())) ? '<span class="due">Today</span>' : ''}</b><span class="chip">${visChip(h, me)} · ${goal(h)}</span></div><button class="ck${done ? ' done' : ''}" data-act="check" data-id="${h.id}">${done ? 'Again' : 'Check in'}</button></div>
   <div class="hc-bot"><span class="dots">${dots}<em>${cur}/${h.target} ${per[h.period]}</em></span><span class="fl">${ic('flame')} ${unit(st, h.period)}</span></div>${mem}</div>`;
 }
 
@@ -183,6 +225,8 @@ function profile(uid) {
   ${shared.length ? `<h2>You do together</h2>${shared.map(h => row(h, uid)).join('')}` : ''}
   ${rest.length ? `<h2>${isMe ? 'Your hobbies' : 'Their hobbies'}</h2>${rest.map(h => row(h, uid)).join('')}${isMe ? '<p class="tiny" style="margin-top:8px">Tap a hobby to edit it.</p>' : ''}` : ''}
   <h2>Last 12 weeks</h2><div class="heat">${cells}</div>
+  ${isMe && isAdmin() && S.pending.length ? `<h2>Join requests</h2>${S.pending.map(p => `<div class="set">${avatar(p.seed, 40)}<div><b>${esc(p.name)}</b><small>wants to join ${esc(S.group.name)}</small></div><button class="ck" data-act="approve" data-u="${p.id}">Accept</button><button class="rx" data-act="decline" data-u="${p.id}" aria-label="Decline ${esc(p.name)}">✕</button></div>`).join('')}` : ''}
+  ${!isMe && isAdmin() ? `<button class="ghost wide" data-act="rmmember" data-u="${uid}" style="margin-top:26px"><span class="danger">Remove from ${esc(S.group.name)}</span></button><p class="tiny" style="margin-top:6px;text-align:center">Their hobbies and check-ins in this group are deleted.</p>` : ''}
   ${isMe ? `<h2>Friends</h2>${others.length ? `<div class="friends">${others.map(k => `<button data-act="friend" data-u="${k}">${av(k, 56)}${esc(U(k).name)}</button>`).join('')}</div>` : '<p class="tiny">No one else here yet.</p>'}
   <button class="ghost wide" data-act="invite" style="margin-top:14px">${ic('link')} Invite friends to ${esc(S.group.name)}</button>
   ${S.groups.length > 1 ? `<h2>Your groups</h2><div class="fchips">${S.groups.map(g => `<button class="fchip" style="padding-left:14px" data-act="group" data-id="${g.id}" aria-pressed="${g.id === S.group.id}">${esc(g.name)}</button>`).join('')}</div>` : ''}
@@ -195,6 +239,7 @@ function render(keep) {
   $('#tabs').hidden = S.mode !== 'app';
   sc.innerHTML = S.mode === 'auth' ? authScreen()
     : S.mode === 'setup' ? setupScreen()
+    : S.mode === 'waiting' ? waitingScreen()
     : S.mode === 'loading' ? '<p class="mute" style="margin-top:40vh;text-align:center">Loading…</p>'
     : S.mode === 'error' ? `<div class="empty" style="margin-top:30vh"><b>Couldn’t load</b><p class="tiny">${esc(S.errMsg)}</p><button class="ghost" data-act="retry" style="margin-top:10px">${ic('refresh')} Try again</button></div>`
     : S.prof ? profile(S.prof) : S.tab === 'today' ? today() : S.tab === 'feed' ? feed() : profile(ME());
@@ -211,8 +256,9 @@ function checkSheet(id) {
   S.draft = { h: id, w: [], err: '' };
   const mates = h.members.filter(u => u !== me);
   openSheet(`<div class="sh-h"><span class="em" style="background:${tint(h.hue)}">${esc(h.emoji)}</span><div><h3>${esc(h.name)}</h3><p class="tiny">${cur}/${h.target} ${per[h.period]} · ${visChip(h, me)}</p></div></div>
-  <div class="mrow"><label class="mbtn">${ic('cam')} Photo<input type="file" accept="image/*" id="ph" aria-label="Add photo"></label>
+  <div class="mrow"><label class="mbtn">${ic('cam')} Photo<input type="file" accept="image/*" capture="environment" id="ph" aria-label="Take photo"></label>
   <button class="mbtn" id="recb" data-act="rec" ${canRecord() ? '' : 'disabled title="Voice recording is not supported in this browser"'}>${ic('mic')} Voice</button></div>
+  <label class="link gal">or choose from gallery<input type="file" accept="image/*" id="phg" aria-label="Choose photo from gallery"></label>
   <div class="prev" id="prev"></div>
   <textarea id="note" placeholder="Add a note (optional)" aria-label="Note" maxlength="500"></textarea>
   ${mates.length ? `<p class="lbl">Did it together?</p><div class="fchips">${mates.map(u => `<button class="fchip" data-act="mate" data-u="${u}" aria-pressed="false">${av(u, 32)}${esc(U(u).name)}</button>`).join('')}</div>` : ''}
@@ -263,7 +309,8 @@ function hobbySheet() {
   openSheet(`<div class="sh-h"><h3>${n.id ? 'Edit hobby' : 'New hobby'}</h3></div>
   <p class="lbl">Name</p><input class="inp" id="nhname" value="${esc(n.name)}" placeholder="e.g. Swimming" maxlength="40" autocomplete="off">
   <p class="lbl">Symbol</p><div class="emos">${EMO.map(([e]) => `<button data-act="emo" data-e="${e}" aria-pressed="${n.emoji === e}">${e}</button>`).join('')}</div>
-  <p class="lbl">Goal</p><div class="goal"><div class="step"><button data-act="stp" data-d="-1" aria-label="Fewer">−</button><b>${n.target}×</b><button data-act="stp" data-d="1" aria-label="More">+</button></div><div class="seg">${['day', 'week', 'month'].map(p => `<button data-act="per" data-p="${p}" aria-pressed="${n.period === p}">per ${p}</button>`).join('')}</div></div>
+  <p class="lbl">Goal</p><div class="goal"><div class="step"${n.days.length ? ' style="opacity:.5"' : ''}><button data-act="stp" data-d="-1" aria-label="Fewer" ${n.days.length ? 'disabled' : ''}>−</button><b>${n.days.length || n.target}×</b><button data-act="stp" data-d="1" aria-label="More" ${n.days.length ? 'disabled' : ''}>+</button></div><div class="seg">${['day', 'week', 'month'].map(p => `<button data-act="per" data-p="${p}" aria-pressed="${n.period === p}">per ${p}</button>`).join('')}</div></div>
+  ${n.period === 'week' ? `<p class="lbl">On fixed days? <span class="tiny">Optional, shows up on your calendar</span></p><div class="days">${DN.map((x, i) => `<button data-act="dayt" data-i="${i + 1}" aria-pressed="${n.days.includes(i + 1)}" aria-label="${x}">${x.slice(0, 2)}</button>`).join('')}</div>` : ''}
   <p class="lbl">Who can see it</p><div class="vis">${V.map(([k, i, t, d]) => `<button data-act="vis" data-v="${k}" aria-pressed="${n.vis === k}">${ic(i)}<span><b>${t}</b><small>${esc(d)}</small></span></button>`).join('')}</div>
   ${n.vis === 'together' ? `<p class="lbl">With</p>${friends.length ? `<div class="fchips">${friends.map(u => `<button class="fchip" data-act="nhmate" data-u="${u}" aria-pressed="${n.w.includes(u)}">${av(u, 32)}${esc(U(u).name)}</button>`).join('')}</div>` : '<p class="tiny">Invite friends first, then you can do hobbies together.</p>'}` : ''}
   ${S.err ? `<p class="err">${esc(S.err)}</p>` : ''}
@@ -285,9 +332,10 @@ function profileSheet() {
 function inviteSheet() {
   const g = S.group, link = `${location.origin}/?join=${g.invite_code}`;
   openSheet(`<div class="sh-h"><h3>Invite to ${esc(g.name)}</h3></div>
-  <p class="tiny" style="margin-top:6px">Send this link to a friend. After creating an account they join your group automatically.</p>
+  <p class="tiny" style="margin-top:6px">Send this link to a friend. ${isAdmin() ? 'They can join once you accept them (you’ll see the request on Today).' : `${esc(U(g.created_by).name)} accepts new members.`}</p>
   <div class="invite"><div class="code">${esc(g.invite_code)}</div><div class="url">${esc(link)}</div>
   <div class="two"><button class="ghost wide" data-act="copylink">Copy link</button>${navigator.share ? '<button class="ghost wide" data-act="sharelink">Share…</button>' : ''}</div></div>
+  ${isAdmin() ? '<button class="ghost wide" data-act="resetlink" style="margin-top:10px">Reset link</button><p class="tiny" style="margin-top:6px;text-align:center">The old link and code stop working.</p>' : ''}
   <p class="hint"><b>Tip for iPhone friends:</b> open the link in Safari, then Share → “Add to Home Screen” to get the app icon.</p>`);
 }
 
@@ -391,8 +439,8 @@ document.addEventListener('click', async e => {
     case 'cmt': S.open.has(id) ? S.open.delete(id) : S.open.add(id); render(true); $('#ci' + id)?.focus(); break;
     case 'csend': sendComment(id); break;
     case 'play': { const c = S.checkins.find(x => x.id === id); if (c) playVoice(c); break; }
-    case 'newhobby': S.nh = { name: '', emoji: '🏃', target: 2, period: 'week', vis: 'public', w: [] }; S.err = ''; hobbySheet(); break;
-    case 'edithobby': { const h = HH(id); S.nh = { id, name: h.name, emoji: h.emoji, target: h.target, period: h.period, vis: h.vis, w: h.members.filter(u => u !== me) }; S.err = ''; hobbySheet(); break; }
+    case 'newhobby': S.nh = { name: '', emoji: '🏃', target: 2, period: 'week', days: [], vis: 'public', w: [] }; S.err = ''; hobbySheet(); break;
+    case 'edithobby': { const h = HH(id); S.nh = { id, name: h.name, emoji: h.emoji, target: h.target, period: h.period, days: [...h.days], vis: h.vis, w: h.members.filter(u => u !== me) }; S.err = ''; hobbySheet(); break; }
     case 'leavehobby': {
       const h = HH(id);
       openSheet(`<div class="sh-h"><span class="em" style="background:${tint(h.hue)}">${esc(h.emoji)}</span><h3>${esc(h.name)}</h3></div><p class="mute" style="margin-top:12px">${esc(U(h.owner).name)} created this hobby. If you leave, it disappears from your list.</p><button class="primary" data-act="doleave" data-id="${id}">Leave hobby</button>`);
@@ -401,7 +449,18 @@ document.addEventListener('click', async e => {
     case 'doleave': await guard(async () => { await api.leaveHobby(id, me); closeSheet(); await refresh(); }); break;
     case 'emo': S.nh.emoji = el.dataset.e; hobbySheet(); break;
     case 'stp': S.nh.target = Math.max(1, Math.min(31, S.nh.target + Number(el.dataset.d))); hobbySheet(); break;
-    case 'per': S.nh.period = el.dataset.p; hobbySheet(); break;
+    case 'per': S.nh.period = el.dataset.p; if (S.nh.period !== 'week') S.nh.days = []; hobbySheet(); break;
+    case 'dayt': { const i = Number(el.dataset.i), d = S.nh.days, k = d.indexOf(i); k < 0 ? d.push(i) : d.splice(k, 1); d.sort(); if (d.length) S.nh.target = d.length; hobbySheet(); break; }
+    case 'wk': { const d = Number(el.dataset.d); S.wk = d === 0 ? 0 : S.wk + d; S.sel = null; render(true); break; }
+    case 'selday': S.sel = Number(el.dataset.d); render(true); break;
+    case 'approve': { const u = el.dataset.u, n = (S.pending.find(p => p.id === u) || {}).name; await guard(async () => { await api.approveMember(S.group.id, u); await refresh(); toast(`${n} joined ${S.group.name}`, false); }); break; }
+    case 'decline': { const u = el.dataset.u; await guard(async () => { await api.removeMember(S.group.id, u); await refresh(); toast('Request declined', false); }); break; }
+    case 'rmmember': {
+      if (el.dataset.confirm !== '1') { el.dataset.confirm = '1'; el.innerHTML = '<span class="danger">Tap again to remove</span>'; break; }
+      const u = el.dataset.u, n = U(u).name;
+      await guard(async () => { await api.removeMember(S.group.id, u); S.prof = null; await refresh(); toast(`${n} was removed`, false); }); break;
+    }
+    case 'resetlink': await guard(async () => { S.group.invite_code = await api.resetInvite(S.group.id); inviteSheet(); toast('New link ready. The old one no longer works.', false); }); break;
     case 'vis': S.nh.vis = el.dataset.v; S.err = ''; hobbySheet(); break;
     case 'nhmate': { const w = S.nh.w, u = el.dataset.u, i = w.indexOf(u); i < 0 ? w.push(u) : w.splice(i, 1); hobbySheet(); break; }
     case 'savehobby': {
@@ -449,7 +508,7 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('input', e => { if (e.target.id === 'nhname' && S.nh) S.nh.name = e.target.value; });
 document.addEventListener('change', async e => {
-  if (e.target.id !== 'ph' || !S.draft) return;
+  if ((e.target.id !== 'ph' && e.target.id !== 'phg') || !S.draft) return;
   const f = e.target.files?.[0]; if (!f) return;
   try { const blob = await compressImage(f); if (S.draft.photoUrl) URL.revokeObjectURL(S.draft.photoUrl); S.draft.photoBlob = blob; S.draft.photoUrl = URL.createObjectURL(blob); updPrev(); }
   catch { showPostErr('Couldn’t read that photo. Try another one.'); }
