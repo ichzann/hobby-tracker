@@ -1,0 +1,60 @@
+import { PGlite } from '@electric-sql/pglite';
+import fs from 'fs';
+const db = new PGlite();
+let sql = fs.readFileSync(new URL('../schema.sql', import.meta.url),'utf8');
+sql = sql.split('-- STORAGE-START')[0];
+await db.exec(`create schema auth; create table auth.users(id uuid primary key, email text);
+create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('test.uid', true),'')::uuid $$;
+create role authenticated;`);
+await db.exec(sql);
+await db.exec(`grant usage on schema public, auth to authenticated; grant all on all tables in schema public to authenticated; grant execute on all functions in schema public, auth to authenticated;`);
+const id = n => `00000000-0000-0000-0000-00000000000${n}`;
+const [A,B,Cc,D] = [1,2,3,4].map(id);
+for (const [u,e] of [[A,'sansan@x.de'],[B,'leon@x.de'],[Cc,'mia@x.de'],[D,'out@x.de']]) await db.query('insert into auth.users values ($1,$2)',[u,e]);
+let pass=0, fail=0;
+async function as(u, q, p=[]) { await db.exec(`reset role; set test.uid = '${u}'; set role authenticated;`); return db.query(q,p); }
+async function expect(name, fn, check) {
+  try { const r = await fn(); const ok = check(r, null); ok?pass++:fail++; console.log(ok?'PASS':'FAIL', name, ok?'':JSON.stringify(r.rows)); }
+  catch (e) { const ok = check(null, e); ok?pass++:fail++; console.log(ok?'PASS':'FAIL', name, ok?'':e.message); }
+}
+const ok = (r,e)=>!e, err = (r,e)=>!!e, n = k => (r,e)=>!e && r.rows.length===k;
+const g = (await as(A, `select * from create_group('Dorm crew')`)).rows[0];
+await expect('Leon joins with code', ()=>as(B, `select * from join_group($1)`, [g.invite_code]), ok);
+await expect('Mia joins with code', ()=>as(Cc, `select * from join_group($1)`, [g.invite_code.toUpperCase()]), ok);
+await expect('bad code fails', ()=>as(D, `select * from join_group('nope')`), err);
+const mk = async (name, vis) => (await as(A, `insert into hobbies (group_id, owner_id, name, visibility) values ($1,$2,$3,$4) returning id`, [g.id, A, name, vis])).rows[0].id;
+const P = await mk('Clean room','private'), T = await mk('Running','together'), X = await mk('Reading','public');
+await expect('owner auto-member', ()=>as(A, `select * from hobby_members where hobby_id=$1`, [P]), n(1));
+await expect('add Leon to Running', ()=>as(A, `insert into hobby_members values ($1,$2)`, [T,B]), ok);
+await expect('add Mia to private hobby blocked', ()=>as(A, `insert into hobby_members values ($1,$2)`, [P,Cc]), err);
+await expect('add outsider to together blocked', ()=>as(A, `insert into hobby_members values ($1,$2)`, [T,D]), err);
+await expect('Leon cannot add himself to private', ()=>as(B, `insert into hobby_members values ($1,$2)`, [P,B]), err);
+await expect('me sees 3 hobbies', ()=>as(A, `select id from hobbies`), n(3));
+await expect('Leon sees Running+Reading', ()=>as(B, `select name from hobbies order by name`), (r,e)=>!e&&r.rows.map(x=>x.name).join()==='Reading,Running');
+await expect('Mia sees only Reading', ()=>as(Cc, `select name from hobbies`), (r,e)=>!e&&r.rows.length===1&&r.rows[0].name==='Reading');
+await expect('outsider sees none', ()=>as(D, `select * from hobbies`), n(0));
+const ci = async (u,h,extra='') => (await as(u, `insert into checkins (hobby_id,user_id${extra?',photo_path':''}) values ($1,$2${extra?',$3':''}) returning id`, extra?[h,u,extra]:[h,u])).rows[0].id;
+const cP = await ci(A,P), cT = await ci(A,T), cX = await ci(A,X);
+await expect('Leon checks in to Running', ()=>ci(B,T), ok);
+await expect('Mia cannot check in to Running', ()=>ci(Cc,T), err);
+await expect('Leon cannot check in to my Reading', ()=>ci(B,X), err);
+await expect('check in as someone else blocked', ()=>as(A, `insert into checkins (hobby_id,user_id) values ($1,$2)`, [T,B]), err);
+await expect('borrowed photo path blocked', ()=>ci(A,X,`${B}/abc/photo.jpg`), err);
+await expect('own photo path ok', ()=>ci(A,X,`${A}/abc/photo.jpg`), ok);
+await expect('tag Leon on run', ()=>as(A, `insert into checkin_with values ($1,$2)`, [cT,B]), ok);
+await expect('tag Mia on run blocked', ()=>as(A, `insert into checkin_with values ($1,$2)`, [cT,Cc]), err);
+await expect('Leon sees my run + reading checkins, not private', ()=>as(B, `select hobby_id from checkins where user_id=$1`, [A]), (r,e)=>!e&&!r.rows.some(x=>x.hobby_id===P)&&r.rows.length===3);
+await expect('Mia sees only reading checkins of mine', ()=>as(Cc, `select hobby_id from checkins where user_id=$1`, [A]), (r,e)=>!e&&r.rows.every(x=>x.hobby_id===X)&&r.rows.length===2);
+await expect('Mia reacts on reading', ()=>as(Cc, `insert into reactions (checkin_id,user_id,emoji) values ($1,$2,'🔥')`, [cX,Cc]), ok);
+await expect('Mia cannot react on run', ()=>as(Cc, `insert into reactions (checkin_id,user_id,emoji) values ($1,$2,'🔥')`, [cT,Cc]), err);
+await expect('Leon cannot comment on private', ()=>as(B, `insert into comments (checkin_id,user_id,body) values ($1,$2,'hi')`, [cP,B]), err);
+await expect('Leon comments on run', ()=>as(B, `insert into comments (checkin_id,user_id,body) values ($1,$2,'nice')`, [cT,B]), ok);
+await expect('Mia cannot read run comments', ()=>as(Cc, `select * from comments`), n(0));
+await expect('Leon cannot edit my hobby', ()=>as(B, `update hobbies set name='x' where id=$1 returning id`, [X]), n(0));
+await expect('outsider cannot see profiles', ()=>as(D, `select * from profiles`), n(1));
+await expect('Mia sees group profiles', ()=>as(Cc, `select * from profiles`), n(3));
+await expect('make Running private', ()=>as(A, `update hobbies set visibility='private' where id=$1`, [T]), ok);
+await expect('Leon loses Running', ()=>as(B, `select * from hobbies where id=$1`, [T]), n(0));
+await expect('profile + prefs auto-created', ()=>as(A, `select * from notification_prefs`), n(1));
+await expect('cannot read others prefs', ()=>as(A, `select * from notification_prefs where user_id=$1`, [B]), n(0));
+console.log(`\n${pass} passed, ${fail} failed`);
