@@ -71,7 +71,7 @@ async function route() {
     if (!S.groups.length && S.waiting.length) { S.mode = 'waiting'; return render(); }
     if (!S.groups.length) {
       const { data } = await api.sb.from('profiles').select('name, avatar_seed').eq('id', S.me).maybeSingle();
-      S.onb = { name: data?.name || '', seed: data?.avatar_seed || 1, err: '', busy: false };
+      S.onb = { name: data?.name && data.name !== 'New friend' ? data.name : '', seed: data?.avatar_seed || 1, err: '', busy: false };
       S.mode = 'setup'; return render();
     }
     S.group = S.groups.find(g => g.id === recall('groupId')) || S.groups[0];
@@ -98,8 +98,8 @@ function authScreen() {
   ${inv ? `<p class="ok">You’ve been invited to a group. ${a.signup ? 'Create an account' : 'Sign in'} to join.</p>` : ''}
   <form class="form" id="authf" novalidate>
     <label for="em">Email</label><input class="inp" id="em" type="email" autocomplete="email" inputmode="email" required>
-    <label for="pw">Password</label><input class="inp" id="pw" type="password" autocomplete="${a.signup ? 'new-password' : 'current-password'}" minlength="6" required>
-    ${a.signup ? '<p class="tiny">At least 6 characters.</p>' : ''}
+    <label for="pw">Password</label><input class="inp" id="pw" type="password" autocomplete="${a.signup ? 'new-password' : 'current-password'}" minlength="8" required>
+    ${a.signup ? '<p class="tiny">At least 8 characters.</p>' : ''}
     ${a.err ? `<p class="err">${esc(a.err)}</p>` : ''}${a.info ? `<p class="ok">${esc(a.info)}</p>` : ''}
     <button class="primary" type="submit" ${a.busy ? 'disabled' : ''}>${a.busy ? 'One moment…' : a.signup ? 'Create account' : 'Sign in'}</button>
   </form>
@@ -380,7 +380,8 @@ document.addEventListener('submit', async e => {
   e.preventDefault();
   const a = S.auth, email = $('#em').value.trim(), pw = $('#pw').value;
   if (!email || !email.includes('@')) { a.err = 'Enter your email address.'; return render(); }
-  if (pw.length < 6) { a.err = 'The password needs at least 6 characters.'; return render(); }
+  if (a.signup && pw.length < 8) { a.err = 'The password needs at least 8 characters.'; return render(); }
+  if (!pw) { a.err = 'Enter your password.'; return render(); }
   a.busy = true; a.err = ''; a.info = ''; render();
   try {
     const r = a.signup ? await api.signUp(email, pw) : await api.signIn(email, pw);

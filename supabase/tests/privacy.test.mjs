@@ -2,14 +2,15 @@ import { PGlite } from '@electric-sql/pglite';
 import fs from 'fs';
 const db = new PGlite();
 let sql = fs.readFileSync(new URL('../schema.sql', import.meta.url),'utf8');
-sql = sql.split('-- STORAGE-START')[0] + fs.readFileSync(new URL('../migrations/002_approval_and_days.sql', import.meta.url),'utf8');
+sql = sql.split('-- STORAGE-START')[0] + fs.readFileSync(new URL('../migrations/002_approval_and_days.sql', import.meta.url),'utf8') + fs.readFileSync(new URL('../migrations/003_security_hardening.sql', import.meta.url),'utf8');
 await db.exec(`create schema auth; create table auth.users(id uuid primary key, email text);
 create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('test.uid', true),'')::uuid $$;
-create role authenticated;`);
+create role authenticated; create role anon;`);
 await db.exec(sql);
 await db.exec(`grant usage on schema auth to authenticated; grant execute on all functions in schema auth to authenticated;`);
 const id = n => `00000000-0000-0000-0000-00000000000${n}`;
 const [A,B,Cc,D] = [1,2,3,4].map(id);
+async function asAnon(q,p=[]) { await db.exec(`reset role; set test.uid = ''; set role anon;`); return db.query(q,p); }
 for (const [u,e] of [[A,'sansan@x.de'],[B,'leon@x.de'],[Cc,'mia@x.de'],[D,'out@x.de']]) await db.query('insert into auth.users values ($1,$2)',[u,e]);
 let pass=0, fail=0;
 async function as(u, q, p=[]) { await db.exec(`reset role; set test.uid = '${u}'; set role authenticated;`); return db.query(q,p); }
@@ -82,4 +83,7 @@ await expect('old code dead', ()=>as(Cc, `select * from join_group($1)`, [g.invi
 await expect('new code works', ()=>as(Cc, `select * from join_group($1)`, [nc.rows[0].c]), ok);
 await expect('planned days saved', ()=>as(A, `update hobbies set days='{2,6}' where id=$1 returning days`, [X]), n(1));
 await expect('bad day rejected', ()=>as(A, `update hobbies set days='{8}' where id=$1`, [X]), err);
+await expect('visitor cannot call join_group', ()=>asAnon(`select * from join_group('x')`), (r,e)=>!!e&&/permission denied/.test(e.message));
+await expect('visitor cannot read profiles', ()=>asAnon(`select * from profiles`), (r,e)=>!!e&&/permission denied/.test(e.message));
+await expect('new name has no email part', ()=>as(D, `select name from profiles where id=$1`, [D]), (r,e)=>!e&&r.rows[0].name==='New friend');
 console.log(`\n${pass} passed, ${fail} failed`);
